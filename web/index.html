@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Project 10: Vision-Based Line Following — Live Demo</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131b31;
+      --border: #263354;
+      --text: #e6ecf7;
+      --muted: #93a4c4;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 18px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    header h1 { margin: 0; font-size: 20px; letter-spacing: 0.2px; }
+    header span { color: var(--muted); font-size: 13px; }
+    .badge {
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(52, 211, 153, 0.15);
+      color: var(--green);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr 330px;
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .card h2 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.7px;
+    }
+    img.feed {
+      width: 100%;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #050812;
+      display: block;
+    }
+    .metrics-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .stat {
+      background: #0e1528;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .stat .label { font-size: 11px; color: var(--muted); }
+    .stat .val { font-size: 18px; font-weight: 700; margin-top: 4px; color: var(--accent); }
+    .control { margin-bottom: 12px; }
+    .control label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 4px;
+      color: var(--text);
+    }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    select, button {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #0e1528;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+    button.primary { background: #1d4ed8; border-color: #3b82f6; font-weight: 600; }
+    .pwm-bar {
+      height: 10px;
+      background: #0e1528;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      margin-top: 4px;
+    }
+    .pwm-fill { height: 100%; background: var(--green); transition: width 0.08s linear; }
+    canvas {
+      width: 100%;
+      height: 120px;
+      background: #0e1528;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-top: 10px;
+    }
+    @media (max-width: 1100px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Project 10: Vision-Based Line Following Controller</h1>
+      <span>Author: Archana Singh &bull; OpenCV Multi-ROI + Inverse Perspective Mapping + PID Control</span>
+    </div>
+    <div id="statusBadge" class="badge">TRACKING</div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Onboard Camera + Vision HUD (with Binary Mask PiP)</h2>
+      <img id="hudImg" class="feed" alt="Vision HUD" />
+      <div class="metrics-row">
+        <div class="stat"><div class="label">Cross-Track Error</div><div class="val" id="cteVal">0.0 px</div></div>
+        <div class="stat"><div class="label">Combined Error</div><div class="val" id="errVal">0.00</div></div>
+        <div class="stat"><div class="label">PID Output</div><div class="val" id="pidVal">0.00</div></div>
+        <div class="stat"><div class="label">Pipeline Speed</div><div class="val" id="fpsVal">0 FPS</div></div>
+      </div>
+      <canvas id="cteChart" width="520" height="120"></canvas>
+    </div>
+
+    <div class="card">
+      <h2>Top-Down Track Arena &amp; Robot Trajectory</h2>
+      <img id="mapImg" class="feed" alt="Arena Minimap" />
+      <div style="margin-top: 12px;">
+        <div class="control">
+          <label><span>Left Wheel PWM</span><strong id="leftPwmTxt">0</strong></label>
+          <div class="pwm-bar"><div id="leftBar" class="pwm-fill" style="width:0%"></div></div>
+        </div>
+        <div class="control">
+          <label><span>Right Wheel PWM</span><strong id="rightPwmTxt">0</strong></label>
+          <div class="pwm-bar"><div id="rightBar" class="pwm-fill" style="width:0%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="label">PID Breakdown (P / I / D)</div>
+          <div class="val" id="pidTerms" style="font-size:14px;color:var(--amber);">0.00 / 0.00 / 0.00</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Live Parameters &amp; Track Selector</h2>
+      <div class="control">
+        <label><span>Track Preset</span></label>
+        <select id="trackSel">
+          <option value="circuit">GP S-Curve Circuit</option>
+          <option value="oval">Baseline Oval</option>
+          <option value="hairpin">Tight Hairpins &amp; Chicanes</option>
+          <option value="dashed">Dashed / Broken Line</option>
+        </select>
+      </div>
+      <div class="control">
+        <label><span>Proportional (Kp)</span><strong id="kpTxt">1.15</strong></label>
+        <input id="kp" type="range" min="0.2" max="2.5" step="0.05" value="1.15" />
+      </div>
+      <div class="control">
+        <label><span>Integral (Ki)</span><strong id="kiTxt">0.04</strong></label>
+        <input id="ki" type="range" min="0.0" max="0.25" step="0.01" value="0.04" />
+      </div>
+      <div class="control">
+        <label><span>Derivative (Kd)</span><strong id="kdTxt">0.28</strong></label>
+        <input id="kd" type="range" min="0.0" max="0.9" step="0.02" value="0.28" />
+      </div>
+      <div class="control">
+        <label><span>Base Speed (PWM)</span><strong id="spdTxt">155</strong></label>
+        <input id="speed" type="range" min="80" max="220" step="5" value="155" />
+      </div>
+      <div class="control">
+        <label><span>Shadow / Lighting Gradient</span><strong id="shdTxt">0.22</strong></label>
+        <input id="shadow" type="range" min="0.0" max="0.55" step="0.03" value="0.22" />
+      </div>
+      <div class="control">
+        <label>
+          <span>Bird's-Eye Perspective Warp</span>
+          <input id="warp" type="checkbox" checked />
+        </label>
+      </div>
+      <div class="btn-row">
+        <button id="pauseBtn" class="primary">Pause</button>
+        <button id="resetBtn">Reset Robot</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const cteSeries = [];
+    let paused = false;
+
+    async function postConfig(patch) {
+      await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+    }
+
+    function drawChart() {
+      const canvas = document.getElementById('cteChart');
+      const ctx = canvas.getContext('2d');
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      ctx.strokeStyle = '#263354';
+      ctx.beginPath();
+      ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      if (cteSeries.length < 2) return;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      const maxVal = 40;
+      cteSeries.forEach((v, i) => {
+        const x = (i / (cteSeries.length - 1)) * w;
+        const y = h - 10 - Math.min(1, v / maxVal) * (h - 20);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    async function poll() {
+      try {
+        const res = await fetch('/api/state');
+        const data = await res.json();
+        document.getElementById('hudImg').src = 'data:image/jpeg;base64,' + data.hud_jpeg;
+        document.getElementById('mapImg').src = 'data:image/jpeg;base64,' + data.map_jpeg;
+
+        document.getElementById('cteVal').textContent = data.metrics.cte_px.toFixed(1) + ' px';
+        document.getElementById('errVal').textContent = data.vision.combined_error.toFixed(2);
+        document.getElementById('pidVal').textContent = data.pid.output.toFixed(2);
+        document.getElementById('fpsVal').textContent = data.metrics.fps.toFixed(0) + ' FPS';
+        document.getElementById('pidTerms').textContent =
+          `${data.pid.p.toFixed(2)} / ${data.pid.i.toFixed(2)} / ${data.pid.d.toFixed(2)}`;
+
+        const lp = data.motor.left_pwm, rp = data.motor.right_pwm;
+        document.getElementById('leftPwmTxt').textContent = lp;
+        document.getElementById('rightPwmTxt').textContent = rp;
+        document.getElementById('leftBar').style.width = Math.min(100, Math.abs(lp) / 2.55) + '%';
+        document.getElementById('rightBar').style.width = Math.min(100, Math.abs(rp) / 2.55) + '%';
+
+        const badge = document.getElementById('statusBadge');
+        if (data.vision.line_detected) {
+          badge.textContent = 'TRACKING (' + Math.round(data.vision.confidence * 100) + '% ROI)';
+          badge.style.color = '#34d399';
+        } else {
+          badge.textContent = 'SEARCH RECOVERY';
+          badge.style.color = '#f87171';
+        }
+
+        cteSeries.push(data.metrics.cte_px);
+        if (cteSeries.length > 90) cteSeries.shift();
+        drawChart();
+      } catch (e) {}
+      setTimeout(poll, 55);
+    }
+
+    ['kp', 'ki', 'kd', 'speed', 'shadow'].forEach((id) => {
+      const el = document.getElementById(id);
+      el.addEventListener('input', () => {
+        const val = parseFloat(el.value);
+        const mapTxt = { kp: 'kpTxt', ki: 'kiTxt', kd: 'kdTxt', speed: 'spdTxt', shadow: 'shdTxt' };
+        document.getElementById(mapTxt[id]).textContent = id === 'speed' ? val : val.toFixed(2);
+        const key = id === 'speed' ? 'base_speed' : id === 'shadow' ? 'shadow_intensity' : id;
+        postConfig({ [key]: val });
+      });
+    });
+
+    document.getElementById('trackSel').addEventListener('change', (e) => {
+      cteSeries.length = 0;
+      postConfig({ track: e.target.value });
+    });
+    document.getElementById('warp').addEventListener('change', (e) => {
+      postConfig({ use_perspective_warp: e.target.checked });
+    });
+    document.getElementById('pauseBtn').addEventListener('click', () => {
+      paused = !paused;
+      document.getElementById('pauseBtn').textContent = paused ? 'Resume' : 'Pause';
+      postConfig({ paused });
+    });
+    document.getElementById('resetBtn').addEventListener('click', () => {
+      cteSeries.length = 0;
+      postConfig({ reset: true });
+    });
+
+    poll();
+  </script>
+</body>
+</html>

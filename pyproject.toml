@@ -1,0 +1,14 @@
+[project]
+name = "vision-line-follower"
+version = "1.0.0"
+description = "Project 10: Vision-Based Line Following using OpenCV, Perspective Transform, Multi-ROI Centroid Tracking, and PID Control"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "opencv-python>=4.8.0",
+    "numpy>=1.24.0",
+]
+
+[project.optional-dependencies]
+serial = ["pyserial>=3.5"]
+plots = ["matplotlib>=3.7.0"]

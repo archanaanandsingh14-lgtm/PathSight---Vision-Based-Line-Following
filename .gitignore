@@ -1,0 +1,22 @@
+# Vision-Based Line Following Robot (`vision-line-follower`)
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# Outputs & temporary recordings
+outputs/*.mp4
+outputs/*.avi
+outputs/temp_*
+
+# IDE & OS
+.DS_Store
+.vscode/
+.idea/
+*.swp
