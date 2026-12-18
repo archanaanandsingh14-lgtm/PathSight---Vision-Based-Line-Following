@@ -1,4 +1,4 @@
-"""CLI entrypoint for Vision-Based Line Following (live camera, video, or simulator)."""
+"""CLI entrypoint for Vision-Based Line Following (plug-and-play camera, simulator, or web UI)."""
 
 import argparse
 import json
@@ -10,28 +10,101 @@ from typing import Dict, List, Optional
 import cv2
 import numpy as np
 
-from .config import MotorConfig, PIDConfig, SimulatorConfig, VisionConfig
-from .motor import DifferentialDriveMixer, SerialMotorBridge
+from .config import AppConfig, MotorConfig, PIDConfig, SimulatorConfig
+from .controller import VisionLineFollower
+from .motor import DifferentialDriveMixer, list_serial_ports
 from .pid import PIDController
 from .simulator import TrackSimulator
 from .vision import LineVisionProcessor
 
 
+def list_available_cameras(max_index: int = 5) -> List[int]:
+    """Probe camera indices 0..max_index-1 non-destructively."""
+    available: List[int] = []
+    for idx in range(max_index):
+        cap = cv2.VideoCapture(idx)
+        if cap.isOpened():
+            ok, _ = cap.read()
+            if ok:
+                available.append(idx)
+            cap.release()
+    return available
+
+
+def run_doctor(probe_cameras: bool = False) -> int:
+    """Verify environment dependencies, serial ports, and vision/PID pipeline."""
+    pyserial_ok = False
+    try:
+        import serial  # type: ignore  # noqa: F401
+
+        pyserial_ok = True
+    except ImportError:
+        pyserial_ok = False
+
+    ports = list_serial_ports()
+    cameras = list_available_cameras(3) if probe_cameras else []
+
+    sim = TrackSimulator(SimulatorConfig(track_name="circuit"))
+    follower = VisionLineFollower(AppConfig())
+    frame = sim.render_camera_frame(640, 480)
+    step = follower.step(frame)
+    follower.close()
+
+    report = {
+        "opencv_version": cv2.__version__,
+        "numpy_version": np.__version__,
+        "pyserial_installed": pyserial_ok,
+        "detected_serial_ports": ports,
+        "detected_cameras": cameras if probe_cameras else "skipped (pass --list-cameras to probe)",
+        "pipeline_self_test": {
+            "line_detected": step.vision.line_detected,
+            "wire_payload": step.wire_payload,
+            "status": "OK" if step.vision.line_detected else "FAIL",
+        },
+    }
+    print(json.dumps(report, indent=2))
+    return 0 if step.vision.line_detected else 1
+
+
 def run_simulation_benchmark(
     track: str = "circuit",
-    steps: int = 450,
-    kp: float = 1.15,
-    ki: float = 0.04,
-    kd: float = 0.28,
-    base_speed: int = 155,
+    steps: int = 750,
+    kp: Optional[float] = None,
+    ki: Optional[float] = None,
+    kd: Optional[float] = None,
+    base_speed: Optional[int] = None,
     headless: bool = False,
     output_dir: Optional[Path] = None,
+    app_config: Optional[AppConfig] = None,
 ) -> Dict[str, float]:
     """Execute closed-loop simulation and optionally save visual snapshots/metrics."""
-    vision_cfg = VisionConfig(use_perspective_warp=True)
-    pid_cfg = PIDConfig(kp=kp, ki=ki, kd=kd)
-    motor_cfg = MotorConfig(base_speed=base_speed)
-    sim_cfg = SimulatorConfig(track_name=track)
+    cfg = app_config or AppConfig()
+    vision_cfg = cfg.vision
+    pid_cfg = PIDConfig(
+        kp=kp if kp is not None else cfg.pid.kp,
+        ki=ki if ki is not None else cfg.pid.ki,
+        kd=kd if kd is not None else cfg.pid.kd,
+        output_limit=cfg.pid.output_limit,
+        integral_limit=cfg.pid.integral_limit,
+        derivative_alpha=cfg.pid.derivative_alpha,
+    )
+    motor_cfg = MotorConfig(
+        base_speed=base_speed if base_speed is not None else cfg.motor.base_speed,
+        max_pwm=cfg.motor.max_pwm,
+        min_pwm=cfg.motor.min_pwm,
+        turn_gain=cfg.motor.turn_gain,
+        search_pwm=cfg.motor.search_pwm,
+        slowdown_on_curve=cfg.motor.slowdown_on_curve,
+    )
+    sim_cfg = SimulatorConfig(
+        track_name=track,
+        robot_speed_px=cfg.simulator.robot_speed_px,
+        max_angular_rate=cfg.simulator.max_angular_rate,
+        camera_fov_width=cfg.simulator.camera_fov_width,
+        camera_lookahead_px=cfg.simulator.camera_lookahead_px,
+        shadow_intensity=cfg.simulator.shadow_intensity,
+        noise_std=cfg.simulator.noise_std,
+    )
 
     vision = LineVisionProcessor(vision_cfg)
     pid = PIDController(pid_cfg)
@@ -39,7 +112,6 @@ def run_simulation_benchmark(
     sim = TrackSimulator(sim_cfg)
 
     cte_history: List[float] = []
-    err_history: List[float] = []
     detected_frames = 0
     proc_times_ms: List[float] = []
 
@@ -60,18 +132,24 @@ def run_simulation_benchmark(
         proc_times_ms.append(dt_ms)
         cte = sim.cross_track_error_px()
         cte_history.append(cte)
-        err_history.append(vres.combined_error)
         if vres.line_detected:
             detected_frames += 1
 
         if step == steps // 3 or sample_frame is None:
             sample_frame = vres.annotated_frame.copy()
+            cv2.rectangle(
+                sample_frame,
+                (0, vision_cfg.frame_height - 32),
+                (290, vision_cfg.frame_height),
+                (20, 24, 30),
+                -1,
+            )
             cv2.putText(
                 sample_frame,
                 f"PWM L:{cmd.left_pwm} R:{cmd.right_pwm} | CTE:{cte:.1f}px",
-                (10, vision_cfg.frame_height - 14),
+                (10, vision_cfg.frame_height - 10),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.52,
+                0.50,
                 (255, 255, 255),
                 1,
                 cv2.LINE_AA,
@@ -123,63 +201,83 @@ def run_simulation_benchmark(
 
 def run_camera_or_video(
     source: str,
-    kp: float,
-    ki: float,
-    kd: float,
-    base_speed: int,
-    serial_port: str,
-    polarity: str,
-    no_warp: bool,
+    app_config: AppConfig,
     headless: bool,
 ) -> None:
-    """Run vision-based line following on a webcam index or video file."""
+    """Run plug-and-play vision line following on a webcam index or video file."""
     cap_source = int(source) if source.isdigit() else source
     cap = cv2.VideoCapture(cap_source)
     if not cap.isOpened():
         raise RuntimeError(f"Unable to open video source: {source}")
 
-    vision = LineVisionProcessor(
-        VisionConfig(line_polarity=polarity, use_perspective_warp=not no_warp)
-    )
-    pid = PIDController(PIDConfig(kp=kp, ki=ki, kd=kd))
-    mixer = DifferentialDriveMixer(MotorConfig(base_speed=base_speed))
-    bridge = SerialMotorBridge(port=serial_port)
+    with VisionLineFollower(app_config) as follower:
+        if app_config.motor.serial_port:
+            status = (
+                f"CONNECTED ({follower.bridge.port})"
+                if follower.bridge.connected
+                else f"DRY-RUN (port '{app_config.motor.serial_port}' unavailable)"
+            )
+            print(f"[Serial] {status}")
 
-    try:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            vres = vision.process(frame)
-            pid_out = pid.compute(vres.combined_error, dt=1.0)
-            cmd = mixer.mix(pid_out, vres.line_detected, vres.recovery_direction)
-            wire = bridge.send(cmd)
-
-            if not headless:
-                vis = vres.annotated_frame
-                cv2.putText(
-                    vis,
-                    f"{wire} | mode={cmd.mode}",
-                    (10, vis.shape[0] - 14),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55,
-                    (255, 255, 255),
-                    1,
-                    cv2.LINE_AA,
-                )
-                cv2.imshow("Vision-Based Line Follower", vis)
-                if cv2.waitKey(1) & 0xFF == ord("q"):
+        try:
+            while True:
+                ok, frame = cap.read()
+                if not ok:
                     break
-    finally:
-        bridge.stop()
-        cap.release()
-        if not headless:
-            cv2.destroyAllWindows()
+                step = follower.step(frame, dt=1.0)
+
+                if not headless:
+                    vis = step.vision.annotated_frame
+                    cv2.rectangle(
+                        vis,
+                        (0, vis.shape[0] - 32),
+                        (290, vis.shape[0]),
+                        (20, 24, 30),
+                        -1,
+                    )
+                    cv2.putText(
+                        vis,
+                        f"{step.wire_payload} | mode={step.motor.mode}",
+                        (10, vis.shape[0] - 10),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.52,
+                        (255, 255, 255),
+                        1,
+                        cv2.LINE_AA,
+                    )
+                    cv2.imshow("Vision-Based Line Follower", vis)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        break
+        finally:
+            cap.release()
+            if not headless:
+                cv2.destroyAllWindows()
 
 
 def parse_args() -> argparse.Namespace:
+    defaults = AppConfig()
     parser = argparse.ArgumentParser(
         description="Project 10: Vision-Based Line Following Controller & Simulator"
+    )
+    parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Run plug-and-play environment, serial, and self-test diagnostics",
+    )
+    parser.add_argument(
+        "--list-cameras",
+        action="store_true",
+        help="Probe and list connected camera indices",
+    )
+    parser.add_argument(
+        "--config",
+        default="",
+        help="Path to JSON configuration file",
+    )
+    parser.add_argument(
+        "--save-config",
+        default="",
+        help="Save effective configuration to JSON file and exit",
     )
     parser.add_argument(
         "--simulate",
@@ -199,25 +297,27 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--track",
-        default="circuit",
+        default=defaults.simulator.track_name,
         choices=["oval", "circuit", "hairpin", "dashed"],
         help="Simulator track preset",
     )
-    parser.add_argument("--steps", type=int, default=450, help="Simulation steps")
+    parser.add_argument("--steps", type=int, default=750, help="Simulation steps")
     parser.add_argument("--source", default="0", help="Webcam index or video path")
-    parser.add_argument("--kp", type=float, default=1.15, help="PID proportional gain")
-    parser.add_argument("--ki", type=float, default=0.04, help="PID integral gain")
-    parser.add_argument("--kd", type=float, default=0.28, help="PID derivative gain")
-    parser.add_argument(
-        "--speed", type=int, default=155, help="Base motor PWM [0..255]"
-    )
+    parser.add_argument("--kp", type=float, default=None, help="PID proportional gain")
+    parser.add_argument("--ki", type=float, default=None, help="PID integral gain")
+    parser.add_argument("--kd", type=float, default=None, help="PID derivative gain")
+    parser.add_argument("--speed", type=int, default=None, help="Base motor PWM [0..255]")
     parser.add_argument(
         "--polarity",
-        default="dark",
+        default=None,
         choices=["dark", "light"],
         help="Track line polarity",
     )
-    parser.add_argument("--serial", default="", help="Serial port e.g. /dev/ttyUSB0")
+    parser.add_argument(
+        "--serial",
+        default=None,
+        help="Serial port e.g. /dev/ttyUSB0, /dev/cu.usbserial-110, or 'auto'",
+    )
     parser.add_argument(
         "--no-warp", action="store_true", help="Disable bird's-eye perspective warp"
     )
@@ -234,6 +334,37 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+
+    if args.list_cameras and not args.doctor:
+        print(json.dumps({"cameras": list_available_cameras(5)}, indent=2))
+        return
+
+    if args.doctor:
+        raise SystemExit(run_doctor(probe_cameras=args.list_cameras))
+
+    cfg = AppConfig.load_json(Path(args.config)) if args.config else AppConfig()
+    if args.kp is not None:
+        cfg.pid.kp = args.kp
+    if args.ki is not None:
+        cfg.pid.ki = args.ki
+    if args.kd is not None:
+        cfg.pid.kd = args.kd
+    if args.speed is not None:
+        cfg.motor.base_speed = args.speed
+    if args.polarity is not None:
+        cfg.vision.line_polarity = args.polarity
+    if args.serial is not None:
+        cfg.motor.serial_port = args.serial
+    if args.no_warp:
+        cfg.vision.use_perspective_warp = False
+    cfg.simulator.track_name = args.track
+
+    if args.save_config:
+        out_cfg = Path(args.save_config)
+        cfg.save_json(out_cfg)
+        print(f"Saved configuration to {out_cfg}")
+        return
+
     if args.serve:
         from .server import run_server
 
@@ -251,19 +382,14 @@ def main() -> None:
             base_speed=args.speed,
             headless=args.headless,
             output_dir=out,
+            app_config=cfg,
         )
         print(json.dumps(metrics, indent=2))
         return
 
     run_camera_or_video(
         source=args.source,
-        kp=args.kp,
-        ki=args.ki,
-        kd=args.kd,
-        base_speed=args.speed,
-        serial_port=args.serial,
-        polarity=args.polarity,
-        no_warp=args.no_warp,
+        app_config=cfg,
         headless=args.headless,
     )
 

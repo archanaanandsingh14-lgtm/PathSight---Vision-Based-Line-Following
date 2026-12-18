@@ -42,9 +42,15 @@ class LineVisionProcessor:
     def __init__(self, config: Optional[VisionConfig] = None) -> None:
         self.config = config or VisionConfig()
         self._last_direction: int = 1
+        self._last_cx: float = self.config.frame_width / 2.0
         self._clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
         self._warp_matrix: Optional[np.ndarray] = None
         self._warp_size: Optional[Tuple[int, int]] = None
+
+    def reset(self) -> None:
+        """Reset temporal tracking state."""
+        self._last_direction = 1
+        self._last_cx = self.config.frame_width / 2.0
 
     def _ensure_warp_matrix(self, width: int, height: int) -> np.ndarray:
         """Compute trapezoid-to-bird's-eye homography once for the given frame size."""
@@ -130,36 +136,51 @@ class LineVisionProcessor:
         h, w = mask.shape[:2]
         center_x = w / 2.0
 
-        bands: List[BandDetection] = []
+        bands_rev: List[BandDetection] = []
         weighted_cx_sum = 0.0
         weight_sum = 0.0
-        valid_points: List[Tuple[float, float]] = []
+        valid_points_rev: List[Tuple[float, float]] = []
 
-        for y_start_f, y_end_f, weight in self.config.roi_bands:
+        # Track from Near (bottom) to Far (top) so each band follows the same
+        # branch continuously instead of jumping across hairpin return lanes.
+        anchor_cx = self._last_cx
+        max_jump = 0.42 * w
+
+        for y_start_f, y_end_f, weight in reversed(self.config.roi_bands):
             y0 = max(0, min(h - 1, int(y_start_f * h)))
             y1 = max(y0 + 1, min(h, int(y_end_f * h)))
             roi = mask[y0:y1, :]
+            roi_area = float((y1 - y0) * w)
 
             contours, _ = cv2.findContours(
                 roi, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
             )
 
+            candidates: List[Tuple[float, float, float]] = []
+            for cnt in contours:
+                area = float(cv2.contourArea(cnt))
+                if self.config.min_contour_area <= area <= 0.65 * roi_area:
+                    moments = cv2.moments(cnt)
+                    if moments["m00"] > 1e-5:
+                        cx = moments["m10"] / moments["m00"]
+                        cy = y0 + (moments["m01"] / moments["m00"])
+                        candidates.append((cx, cy, area))
+
             best_cx: Optional[float] = None
             best_cy: Optional[float] = None
             best_area = 0.0
 
-            if contours:
-                largest = max(contours, key=cv2.contourArea)
-                area = float(cv2.contourArea(largest))
-                roi_area = float((y1 - y0) * w)
-                if self.config.min_contour_area <= area <= 0.65 * roi_area:
-                    moments = cv2.moments(largest)
-                    if moments["m00"] > 1e-5:
-                        best_cx = moments["m10"] / moments["m00"]
-                        best_cy = y0 + (moments["m01"] / moments["m00"])
-                        best_area = area
+            if candidates:
+                # Filter candidates within continuity gate of lower band / last cx
+                gated = [c for c in candidates if abs(c[0] - anchor_cx) <= max_jump]
+                pool = gated if gated else (candidates if not valid_points_rev else [])
+                if pool:
+                    # Prefer closest centroid to anchor; break ties by area
+                    chosen = min(pool, key=lambda c: (abs(c[0] - anchor_cx), -c[2]))
+                    best_cx, best_cy, best_area = chosen
+                    anchor_cx = best_cx
 
-            bands.append(
+            bands_rev.append(
                 BandDetection(
                     y_start=y0,
                     y_end=y1,
@@ -173,7 +194,10 @@ class LineVisionProcessor:
             if best_cx is not None and best_cy is not None:
                 weighted_cx_sum += best_cx * weight
                 weight_sum += weight
-                valid_points.append((best_cx, best_cy))
+                valid_points_rev.append((best_cx, best_cy))
+
+        bands = list(reversed(bands_rev))
+        valid_points = list(reversed(valid_points_rev))
 
         line_detected = weight_sum > 0.0
         confidence = (
@@ -184,6 +208,7 @@ class LineVisionProcessor:
 
         if line_detected:
             target_cx = weighted_cx_sum / weight_sum
+            self._last_cx = valid_points[-1][0]
             lateral_error = float(np.clip((target_cx - center_x) / center_x, -1.0, 1.0))
 
             heading_error = 0.0

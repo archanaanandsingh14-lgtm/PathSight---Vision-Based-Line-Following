@@ -59,28 +59,48 @@ python3 -m src.main --simulate --track circuit
 python3 -m src.main --simulate --headless --track hairpin --steps 450
 ```
 
-### 4. Run with Physical Webcam & Arduino/ESP32 Hardware
+### 4. Plug-and-Play Hardware Integration (Webcam + Arduino/ESP32)
 ```bash
-python3 -m src.main --source 0 --serial /dev/ttyUSB0 --kp 1.15 --ki 0.04 --kd 0.28
-```
+# 1. Run environment, serial port, and pipeline self-check
+python3 -m src.main --doctor
 
-### 5. Run Automated Tests
+# 2. Auto-detect Arduino USB serial port & launch with camera 0
+python3 -m src.main --source 0 --serial auto
+
+# 3. Save calibrated parameters once and reuse plug-and-play
+python3 -m src.main --kp 1.35 --ki 0.03 --kd 0.32 --serial auto --save-config bot.json
+python3 -m src.main --source 0 --config bot.json
+```
+See the printable **[Hardware Integration Manual (PDF)](docs/Hardware_Integration_Manual.pdf)** for Arduino/L298N pinouts, power wiring, serial protocol, and calibration steps.
+
+### 5. Run Automated Tests & 48-Run Stress Benchmark
 ```bash
 python3 -m unittest discover -s tests -v
+python3 scripts/stress_benchmark.py
 ```
 
 ---
 
-## Verified Simulation Benchmarks (450 Frames per Track)
+## Verified Simulation Benchmarks (750-Step Full Laps + 48 Stress Runs)
 
-Generated via `python3 scripts/generate_docs_assets.py` at `640x480` resolution:
+### Baseline Full-Lap Benchmarks (750 Frames per Track, `640x480`)
 
 | Track Preset | RMS CTE (px) | Mean CTE (px) | Max CTE (px) | Line Detection | Avg Latency | Throughput |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Oval** (Baseline) | 2.82 | 2.62 | 4.78 | 100.00% | 12.82 ms | 78.0 FPS |
-| **Circuit** (S-Curves) | 6.43 | 4.81 | 22.74 | 99.78% | 12.82 ms | 78.0 FPS |
-| **Hairpin** (Tight Chicanes) | 12.12 | 7.35 | 60.53 | 100.00% | 12.88 ms | 77.7 FPS |
-| **Dashed** (Broken Tape) | 6.15 | 4.42 | 22.16 | 99.78% | 12.81 ms | 78.1 FPS |
+| **Oval** (Baseline) | 1.79 | 1.68 | 3.20 | 100.00% | 16.94 ms | 59.0 FPS |
+| **Circuit** (S-Curves) | 3.07 | 2.48 | 11.62 | 100.00% | 17.10 ms | 58.5 FPS |
+| **Hairpin** (Tight Corners) | 4.71 | 3.52 | 15.44 | 99.33% | 17.09 ms | 58.5 FPS |
+| **Dashed** (Broken Tape) | 2.88 | 2.34 | 11.71 | 100.00% | 17.09 ms | 58.5 FPS |
+
+### Randomized Stress Suite (12 Runs per Track = 48 Runs)
+Each track was tested across 12 randomized combinations of initial lateral/heading offsets, speeds (`125–179 PWM`), shadow gradients (`0.0–0.45`), and sensor noise (`2–12 std`):
+
+| Track Preset | Runs | Avg RMS CTE | Worst Max CTE | Min Detection | Min Track Sector Coverage |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Oval** | 12 | 2.09 px | 10.54 px | 100.00% | 100.0% |
+| **Circuit** | 12 | 3.19 px | 21.37 px | 100.00% | 100.0% |
+| **Hairpin** | 12 | 4.44 px | 39.12 px | 99.12% | 100.0% |
+| **Dashed** | 12 | 3.06 px | 21.30 px | 100.00% | 100.0% |
 
 ![Cross-Track Error Benchmark](docs/images/benchmark_cte.png)
 
@@ -124,6 +144,7 @@ Generated via `python3 scripts/generate_docs_assets.py` at `640x480` resolution:
 ---
 
 ## Documentation Links
+- [Hardware Integration Manual (PDF)](docs/Hardware_Integration_Manual.pdf)
 - [Technical Documentation](docs/TECHNICAL_DOCUMENTATION.md)
 - [Progress Log](docs/PROGRESS_LOG.md)
 - [Presentation Slides & Demo Guide](docs/PRESENTATION_SLIDES.md)

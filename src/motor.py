@@ -1,7 +1,8 @@
-"""Differential drive motor mixer and optional serial bridge."""
+"""Differential drive motor mixer and plug-and-play serial bridge."""
 
+import glob
 from dataclasses import dataclass
-from typing import Optional
+from typing import List, Optional
 
 from .config import MotorConfig
 
@@ -52,17 +53,48 @@ class DifferentialDriveMixer:
         )
 
 
+def list_serial_ports() -> List[str]:
+    """Discover likely USB-UART serial device paths across macOS and Linux."""
+    ports: List[str] = []
+    try:
+        from serial.tools import list_ports  # type: ignore
+
+        ports.extend(p.device for p in list_ports.comports())
+    except Exception:
+        pass
+
+    patterns = [
+        "/dev/ttyUSB*",
+        "/dev/ttyACM*",
+        "/dev/cu.usbserial*",
+        "/dev/cu.usbmodem*",
+        "/dev/cu.wchusbserial*",
+    ]
+    for pat in patterns:
+        for match in sorted(glob.glob(pat)):
+            if match not in ports:
+                ports.append(match)
+    return ports
+
+
+def auto_detect_serial_port() -> str:
+    """Return the first detected USB serial port, or empty string if none found."""
+    ports = list_serial_ports()
+    return ports[0] if ports else ""
+
+
 class SerialMotorBridge:
     """Sends `L:<left>,R:<right>\\n` commands over UART, falling back safely to dry-run."""
 
     def __init__(self, port: str = "", baud_rate: int = 115200) -> None:
-        self.port = port
+        resolved = auto_detect_serial_port() if port == "auto" else port
+        self.port = resolved
         self.baud_rate = baud_rate
         self._serial = None
         self.connected = False
 
-        if port:
-            self._connect(port, baud_rate)
+        if resolved:
+            self._connect(resolved, baud_rate)
 
     def _connect(self, port: str, baud_rate: int) -> None:
         try:

@@ -1,13 +1,16 @@
 """Unit and closed-loop integration tests for Vision-Based Line Following."""
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import cv2
 import numpy as np
 
+from src import AppConfig, VisionLineFollower
 from src.config import MotorConfig, PIDConfig, SimulatorConfig, VisionConfig
 from src.main import run_simulation_benchmark
-from src.motor import DifferentialDriveMixer, SerialMotorBridge
+from src.motor import DifferentialDriveMixer, SerialMotorBridge, auto_detect_serial_port
 from src.pid import PIDController
 from src.server import SimulationSession
 from src.simulator import TrackSimulator
@@ -107,15 +110,44 @@ class TestMotorAndSerial(unittest.TestCase):
 
 class TestClosedLoopSimulationAndDashboard(unittest.TestCase):
     def test_oval_and_circuit_tracking_accuracy(self) -> None:
-        oval_metrics = run_simulation_benchmark(track="oval", steps=200, headless=True)
-        self.assertLess(oval_metrics["rms_cte_px"], 8.0)
+        oval_metrics = run_simulation_benchmark(track="oval", steps=250, headless=True)
+        self.assertLess(oval_metrics["rms_cte_px"], 6.0)
         self.assertGreaterEqual(oval_metrics["detection_rate_pct"], 98.0)
 
         circuit_metrics = run_simulation_benchmark(
-            track="circuit", steps=250, headless=True
+            track="circuit", steps=300, headless=True
         )
-        self.assertLess(circuit_metrics["rms_cte_px"], 12.0)
-        self.assertGreaterEqual(circuit_metrics["detection_rate_pct"], 95.0)
+        self.assertLess(circuit_metrics["rms_cte_px"], 8.0)
+        self.assertGreaterEqual(circuit_metrics["detection_rate_pct"], 97.0)
+
+    def test_hairpin_full_lap_no_shortcuts(self) -> None:
+        sim = TrackSimulator(SimulatorConfig(track_name="hairpin"))
+        wps = np.array(sim.waypoints, dtype=np.float32)
+        visited_sectors = set()
+        with VisionLineFollower(AppConfig()) as follower:
+            for _ in range(750):
+                frame = sim.render_camera_frame(640, 480)
+                out = follower.step(frame)
+                sim.step_kinematics(out.motor.left_pwm, out.motor.right_pwm)
+                idx = int(
+                    np.argmin(
+                        (wps[:, 0] - sim.pose.x) ** 2 + (wps[:, 1] - sim.pose.y) ** 2
+                    )
+                )
+                visited_sectors.add((idx * 16) // len(wps))
+        self.assertEqual(len(visited_sectors), 16)
+
+    def test_plug_and_play_config_roundtrip_and_auto_serial(self) -> None:
+        cfg = AppConfig()
+        cfg.pid.kp = 1.42
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bot.json"
+            cfg.save_json(p)
+            loaded = AppConfig.load_json(p)
+        self.assertAlmostEqual(loaded.pid.kp, 1.42)
+        self.assertIsInstance(auto_detect_serial_port(), str)
+        bridge = SerialMotorBridge(port="auto")
+        self.assertIsNotNone(bridge.send(DifferentialDriveMixer().mix(0.0, True, 1)))
 
     def test_dashboard_session_lifecycle(self) -> None:
         session = SimulationSession()

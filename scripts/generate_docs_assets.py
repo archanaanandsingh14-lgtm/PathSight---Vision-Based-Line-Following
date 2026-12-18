@@ -25,7 +25,7 @@ def main() -> None:
     for track in tracks:
         metrics = run_simulation_benchmark(
             track=track,
-            steps=450,
+            steps=750,
             headless=True,
             output_dir=out_dir,
         )

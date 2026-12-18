@@ -56,24 +56,25 @@ class TrackSimulator:
     def _build_waypoints(self, name: str) -> List[Tuple[float, float]]:
         cx, cy = self.WORLD_W / 2.0, self.WORLD_H / 2.0
         pts: List[Tuple[float, float]] = []
-        n = 360
+        n = 480
 
         if name == "oval":
             for i in range(n):
                 t = 2.0 * math.pi * i / n
                 pts.append((cx + 390.0 * math.cos(t), cy + 250.0 * math.sin(t)))
         elif name == "hairpin":
+            # Distinct outer loop with two clear U-turn hairpin lobes (clean lane separation)
             for i in range(n):
                 t = 2.0 * math.pi * i / n
-                x = cx + 380.0 * math.cos(t) + 95.0 * math.cos(3.0 * t)
-                y = cy + 240.0 * math.sin(t) + 90.0 * math.sin(2.0 * t)
+                x = cx + 395.0 * math.cos(t) + 75.0 * math.cos(3.0 * t)
+                y = cy + 265.0 * math.sin(t) - 65.0 * math.sin(3.0 * t)
                 pts.append((x, y))
         else:
-            # "circuit" or "dashed": smooth S-curves and asymmetric corners
+            # "circuit" or "dashed": smooth S-curves and rounded corners (no sharp pinch cusps)
             for i in range(n):
                 t = 2.0 * math.pi * i / n
-                x = cx + 390.0 * math.cos(t) + 60.0 * math.sin(2.0 * t)
-                y = cy + 245.0 * math.sin(t) + 65.0 * math.cos(3.0 * t)
+                x = cx + 385.0 * math.cos(t) + 45.0 * math.sin(2.0 * t)
+                y = cy + 245.0 * math.sin(t) + 50.0 * math.cos(3.0 * t)
                 pts.append((x, y))
         return pts
 
@@ -94,8 +95,8 @@ class TrackSimulator:
             cv2.polylines(img, [arr], isClosed=True, color=(22, 22, 22), thickness=22)
         else:
             total = len(waypoints)
-            seg_len = 12
-            gap_len = 4
+            seg_len = 14
+            gap_len = 5
             i = 0
             while i < total:
                 end = min(total - 1, i + seg_len)
